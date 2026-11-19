@@ -8,6 +8,9 @@ AGENTS.md
 storage/
 *.db
 
+# Local launcher
+start.bat
+
 # Python
 __pycache__/
 *.py[cod]
