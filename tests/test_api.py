@@ -9,10 +9,12 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.config import settings
 from app.database import Track
 from app.services import media
 
 FAKE_MP4 = b"\x00\x00\x00\x18ftypmp42fake-media-payload"
+FAKE_MP3 = b"ID3fake-mp3-payload"
 VALID_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 TRACK_URL = "/api/tracks"
 
@@ -47,6 +49,24 @@ def fake_media(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(media, "download_audio", fake_download)
     monkeypatch.setattr(media, "assemble_mp4", fake_assemble)
+
+
+@pytest.fixture
+def fake_video_media(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_probe(path: Path | str) -> int:
+        return 77
+
+    def fake_extract(
+        video_path: Path | str,
+        output_path: Path | str,
+        cover_path: Path | str | None = None,
+    ) -> Path:
+        output = Path(output_path)
+        output.write_bytes(FAKE_MP3)
+        return output
+
+    monkeypatch.setattr(media, "probe_duration_sec", fake_probe)
+    monkeypatch.setattr(media, "extract_audio_mp3", fake_extract)
 
 
 def create_track(
@@ -367,3 +387,160 @@ def test_delete_keeps_shared_file_while_another_track_uses_it(
     second_delete = client.delete(f"{TRACK_URL}/{second['id']}")
     assert second_delete.status_code == 204
     assert not file_path.exists()
+
+
+def test_create_track_from_video_extracts_mp3(
+    client: TestClient,
+    fake_video_media: None,
+) -> None:
+    response = client.post(
+        f"{TRACK_URL}/upload",
+        data={"custom_title": "Из видео"},
+        files={"video": ("clip.mp4", b"fake-video", "video/mp4")},
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["title"] == "Из видео"
+    assert body["youtube_url"] == "upload:clip.mp4"
+    assert body["duration_sec"] == 77
+    assert body["file_path"].endswith(".mp3")
+    assert Path(body["file_path"]).read_bytes() == FAKE_MP3
+    assert Path(body["cover_path"]).is_file()
+
+    download = client.get(f"{TRACK_URL}/{body['id']}/download")
+    assert download.status_code == 200
+    assert download.headers["content-type"] == "audio/mpeg"
+    assert download.content == FAKE_MP3
+
+
+def test_create_track_from_video_uses_filename_title(
+    client: TestClient,
+    fake_video_media: None,
+) -> None:
+    response = client.post(
+        f"{TRACK_URL}/upload",
+        files={"video": ("My Song.mp4", b"fake-video", "video/mp4")},
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["title"] == "My Song"
+
+
+def test_create_track_from_video_rejects_non_mp4(client: TestClient) -> None:
+    response = client.post(
+        f"{TRACK_URL}/upload",
+        files={"video": ("notes.txt", b"not a video", "text/plain")},
+    )
+
+    assert response.status_code == 400
+
+
+def test_create_track_from_video_rejects_non_image_cover(
+    client: TestClient,
+    fake_video_media: None,
+) -> None:
+    response = client.post(
+        f"{TRACK_URL}/upload",
+        files={
+            "video": ("clip.mp4", b"fake-video", "video/mp4"),
+            "cover": ("notes.txt", b"not an image", "text/plain"),
+        },
+    )
+
+    assert response.status_code == 400
+
+
+def test_create_track_from_video_returns_400_without_audio(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_audio(
+        video_path: Path | str,
+        output_path: Path | str,
+        cover_path: Path | str | None = None,
+    ) -> Path:
+        raise media.NoAudioStreamError("The uploaded video has no audio track")
+
+    monkeypatch.setattr(media, "probe_duration_sec", lambda path: 0)
+    monkeypatch.setattr(media, "extract_audio_mp3", no_audio)
+
+    response = client.post(
+        f"{TRACK_URL}/upload",
+        files={"video": ("clip.mp4", b"fake-video", "video/mp4")},
+    )
+
+    assert response.status_code == 400
+
+
+def test_create_track_from_video_returns_500_on_ffmpeg_error(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken_extract(
+        video_path: Path | str,
+        output_path: Path | str,
+        cover_path: Path | str | None = None,
+    ) -> Path:
+        raise media.FfmpegError("ffmpeg failed")
+
+    monkeypatch.setattr(media, "probe_duration_sec", lambda path: 0)
+    monkeypatch.setattr(media, "extract_audio_mp3", broken_extract)
+
+    response = client.post(
+        f"{TRACK_URL}/upload",
+        files={"video": ("clip.mp4", b"fake-video", "video/mp4")},
+    )
+
+    assert response.status_code == 500
+
+
+def test_create_track_from_video_deduplicates_file_on_disk(
+    client: TestClient,
+    fake_video_media: None,
+    storage_dirs: SimpleNamespace,
+) -> None:
+    first = client.post(
+        f"{TRACK_URL}/upload",
+        files={"video": ("first.mp4", b"fake-video", "video/mp4")},
+    ).json()
+    second = client.post(
+        f"{TRACK_URL}/upload",
+        files={"video": ("second.mp4", b"fake-video", "video/mp4")},
+    ).json()
+
+    assert first["file_hash"] == second["file_hash"]
+    assert first["file_path"] == second["file_path"]
+    assert len(list(storage_dirs.media.iterdir())) == 1
+
+
+def test_upload_rejects_oversized_video(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "max_upload_size_bytes", 10)
+
+    response = client.post(
+        f"{TRACK_URL}/upload",
+        files={"video": ("clip.mp4", b"x" * 32, "video/mp4")},
+    )
+
+    assert response.status_code == 413
+
+
+def test_upload_rejects_oversized_cover(
+    client: TestClient,
+    fake_video_media: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "max_cover_size_bytes", 10)
+
+    response = client.post(
+        f"{TRACK_URL}/upload",
+        files={
+            "video": ("clip.mp4", b"fake-video", "video/mp4"),
+            "cover": ("cover.png", b"x" * 32, "image/png"),
+        },
+    )
+
+    assert response.status_code == 413

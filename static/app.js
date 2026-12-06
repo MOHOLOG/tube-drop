@@ -2,9 +2,17 @@
   "use strict";
 
   const createForm = document.getElementById("create-form");
+  const modeYoutube = document.getElementById("mode-youtube");
+  const modeUpload = document.getElementById("mode-upload");
+  const youtubeFields = document.getElementById("youtube-mode-fields");
+  const uploadFields = document.getElementById("upload-mode-fields");
   const urlInput = document.getElementById("youtube-url");
   const titleInput = document.getElementById("custom-title");
   const formatSelect = document.getElementById("format");
+  const videoInput = document.getElementById("video-input");
+  const videoDropzone = document.getElementById("video-dropzone");
+  const videoPlaceholder = document.getElementById("video-placeholder");
+  const videoSelected = document.getElementById("video-selected");
   const coverInput = document.getElementById("cover-input");
   const dropzone = document.getElementById("cover-dropzone");
   const coverPlaceholder = document.getElementById("cover-placeholder");
@@ -30,6 +38,7 @@
 
   let previewUrl = null;
   let isCreating = false;
+  let sourceMode = "youtube";
   let activeQrId = null;
   const deletingIds = new Set();
 
@@ -264,6 +273,49 @@
     return true;
   };
 
+  const setMode = (mode) => {
+    sourceMode = mode;
+    const isUpload = mode === "upload";
+    youtubeFields.classList.toggle("hidden", isUpload);
+    uploadFields.classList.toggle("hidden", !isUpload);
+    urlInput.disabled = isUpload;
+    formatSelect.disabled = isUpload;
+    modeYoutube.setAttribute("aria-selected", String(!isUpload));
+    modeUpload.setAttribute("aria-selected", String(isUpload));
+    modeYoutube.classList.toggle("bg-accent", !isUpload);
+    modeYoutube.classList.toggle("text-white", !isUpload);
+    modeYoutube.classList.toggle("text-secondary", isUpload);
+    modeYoutube.classList.toggle("hover:text-primary", isUpload);
+    modeUpload.classList.toggle("bg-accent", isUpload);
+    modeUpload.classList.toggle("text-white", isUpload);
+    modeUpload.classList.toggle("text-secondary", !isUpload);
+    modeUpload.classList.toggle("hover:text-primary", !isUpload);
+  };
+
+  const clearVideo = () => {
+    videoInput.value = "";
+    videoSelected.textContent = "";
+    videoSelected.classList.add("hidden");
+    videoPlaceholder.classList.remove("hidden");
+  };
+
+  const setVideo = (file) => {
+    if (!file) {
+      clearVideo();
+      return false;
+    }
+    const name = file.name || "";
+    const isMp4 = name.toLowerCase().endsWith(".mp4");
+    if (!isMp4) {
+      showToast("Please choose an MP4 video", "error");
+      return false;
+    }
+    videoSelected.textContent = name;
+    videoSelected.classList.remove("hidden");
+    videoPlaceholder.classList.add("hidden");
+    return true;
+  };
+
   const setCreating = (active) => {
     isCreating = active;
     submitButton.disabled = active;
@@ -275,7 +327,56 @@
     createForm.reset();
     coverInput.value = "";
     clearPreview();
+    clearVideo();
   };
+
+  modeYoutube.addEventListener("click", () => setMode("youtube"));
+  modeUpload.addEventListener("click", () => setMode("upload"));
+
+  videoDropzone.addEventListener("click", (event) => {
+    if (event.target === videoInput) {
+      return;
+    }
+    videoInput.click();
+  });
+
+  videoDropzone.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      videoInput.click();
+    }
+  });
+
+  ["dragenter", "dragover"].forEach((name) => {
+    videoDropzone.addEventListener(name, (event) => {
+      event.preventDefault();
+      videoDropzone.classList.add("border-accent", "bg-accent/5");
+    });
+  });
+
+  ["dragleave", "drop"].forEach((name) => {
+    videoDropzone.addEventListener(name, (event) => {
+      event.preventDefault();
+      videoDropzone.classList.remove("border-accent", "bg-accent/5");
+    });
+  });
+
+  videoDropzone.addEventListener("drop", (event) => {
+    const file = event.dataTransfer?.files?.[0];
+    if (!file || !setVideo(file)) {
+      return;
+    }
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    videoInput.files = transfer.files;
+  });
+
+  videoInput.addEventListener("change", () => {
+    const file = videoInput.files?.[0] ?? null;
+    if (!setVideo(file)) {
+      clearVideo();
+    }
+  });
 
   dropzone.addEventListener("click", (event) => {
     if (event.target === coverInput) {
@@ -334,28 +435,41 @@
       return;
     }
 
-    const url = urlInput.value.trim();
-    if (!url) {
-      showToast("Paste a YouTube link first", "error");
-      urlInput.focus();
-      return;
+    const body = new FormData();
+    let endpoint = "/api/tracks";
+
+    if (sourceMode === "upload") {
+      const videoFile = videoInput.files?.[0];
+      if (!videoFile) {
+        showToast("Choose an MP4 video first", "error");
+        videoInput.focus();
+        return;
+      }
+      body.append("video", videoFile, videoFile.name);
+      endpoint = "/api/tracks/upload";
+    } else {
+      const url = urlInput.value.trim();
+      if (!url) {
+        showToast("Paste a YouTube link first", "error");
+        urlInput.focus();
+        return;
+      }
+      body.append("url", url);
+      body.append("format", formatSelect.value);
     }
 
-    const body = new FormData();
-    body.append("url", url);
-    body.append("format", formatSelect.value);
     const title = titleInput.value.trim();
     if (title) {
       body.append("custom_title", title);
     }
-    const file = coverInput.files?.[0];
-    if (file) {
-      body.append("cover", file, file.name);
+    const coverFile = coverInput.files?.[0];
+    if (coverFile) {
+      body.append("cover", coverFile, coverFile.name);
     }
 
     setCreating(true);
     try {
-      const response = await fetch("/api/tracks", {
+      const response = await fetch(endpoint, {
         method: "POST",
         body,
       });

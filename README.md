@@ -1,7 +1,7 @@
 # tube-drop
 
-Local web service that turns a YouTube link into a compact media file, stores it in a local
-library, and lets you transfer it to a phone over Wi-Fi via a QR code.
+Local web service that turns a YouTube link or an uploaded MP4 into a compact media file, stores
+it in a local library, and lets you transfer it to a phone over Wi-Fi via a QR code.
 
 ## Features
 
@@ -11,6 +11,7 @@ library, and lets you transfer it to a phone over Wi-Fi via a QR code.
 - The best audio track is downloaded with `yt-dlp` (`format="bestaudio/best"`) into a temporary directory.
 - `ffmpeg` assembles a compact, iOS/Android-compatible `.mp4` (H.264 + AAC 128k, `+faststart`).
 - An optional `.mp3` output is also available (audio only, embedded cover art).
+- Attach an MP4 video and extract its audio track into an MP3 with the same cover handling.
 - SHA-256 deduplication: identical media and covers are stored only once in `storage/media/` and `storage/covers/`.
 - SQLite metadata store (`storage/app.db`) via SQLAlchemy 2.0.
 - Library UI with storage usage, responsive card grid, track actions, and toasts.
@@ -21,7 +22,7 @@ library, and lets you transfer it to a phone over Wi-Fi via a QR code.
 
 - Python 3.12+
 - [uv](https://docs.astral.sh/uv/)
-- `ffmpeg` available in `PATH` (checked at server startup)
+- `ffmpeg` and `ffprobe` available in `PATH` (both checked at server startup)
 
 ## Install dependencies
 
@@ -96,7 +97,8 @@ uv run ruff format .
 | Method   | Path                          | Description                                        |
 |----------|-------------------------------|----------------------------------------------------|
 | `GET`    | `/`                           | Web interface                                      |
-| `POST`   | `/api/tracks`                 | Create a track (`url`, optional `custom_title`, `cover`, `format`) |
+| `POST`   | `/api/tracks`                 | Create a track from YouTube (`url`, optional `custom_title`, `cover`, `format`) |
+| `POST`   | `/api/tracks/upload`          | Extract MP3 audio from an uploaded MP4 (`video`, optional `custom_title`, `cover`) |
 | `GET`    | `/api/tracks`                 | List tracks (newest first) with total storage size |
 | `GET`    | `/api/tracks/{id}/download`   | Download the media file                            |
 | `GET`    | `/api/tracks/{id}/qr`         | SVG QR code for the download URL                   |
