@@ -1,7 +1,9 @@
 import hashlib
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 
 from app.services import media
@@ -74,3 +76,93 @@ def test_sanitize_filename_preserves_cyrillic() -> None:
 
 def test_sanitize_filename_falls_back_for_empty_result() -> None:
     assert media.sanitize_filename('/*?:"<>|\\') == media.DEFAULT_FILENAME
+
+
+def test_build_media_from_video_extracts_audio(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video_path = tmp_path / "clip.mp4"
+    video_path.write_bytes(b"fake-video")
+    media_dir = tmp_path / "media"
+    covers_dir = tmp_path / "covers"
+
+    monkeypatch.setattr(media, "probe_duration_sec", lambda path: 42)
+
+    def fake_extract(
+        video_path: Path | str,
+        output_path: Path | str,
+        cover_path: Path | str | None = None,
+    ) -> Path:
+        output = Path(output_path)
+        output.write_bytes(b"fake-mp3")
+        return output
+
+    monkeypatch.setattr(media, "extract_audio_mp3", fake_extract)
+
+    built = media.build_media_from_video(
+        video_path,
+        "Uploaded track",
+        media_dir=media_dir,
+        covers_dir=covers_dir,
+    )
+
+    assert built.title == "Uploaded track"
+    assert built.duration_sec == 42
+    assert built.file_path.suffix == ".mp3"
+    assert built.file_path.read_bytes() == b"fake-mp3"
+    assert built.cover_path.is_file()
+
+
+def test_build_media_from_video_rejects_unsupported_extension(
+    tmp_path: Path,
+) -> None:
+    video_path = tmp_path / "clip.avi"
+    video_path.write_bytes(b"fake-video")
+
+    with pytest.raises(media.UnsupportedVideoFormatError):
+        media.build_media_from_video(
+            video_path,
+            "Uploaded track",
+            media_dir=tmp_path / "media",
+            covers_dir=tmp_path / "covers",
+        )
+
+
+def test_extract_audio_reports_missing_audio_stream(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = SimpleNamespace(
+        returncode=1,
+        stderr="Stream map '0:a:0' matches no streams.",
+    )
+    monkeypatch.setattr(media.subprocess, "run", lambda *args, **kwargs: result)
+
+    with pytest.raises(media.NoAudioStreamError):
+        media.extract_audio_mp3(tmp_path / "clip.mp4", tmp_path / "output.mp3")
+
+
+def test_extract_audio_reports_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_timeout(*args: object, **kwargs: object) -> None:
+        raise media.subprocess.TimeoutExpired(cmd="ffmpeg", timeout=1)
+
+    monkeypatch.setattr(media.subprocess, "run", raise_timeout)
+
+    with pytest.raises(media.FfmpegError):
+        media.extract_audio_mp3(tmp_path / "clip.mp4", tmp_path / "output.mp3")
+
+
+def test_probe_duration_returns_zero_on_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_timeout(*args: object, **kwargs: object) -> None:
+        raise media.subprocess.TimeoutExpired(cmd="ffprobe", timeout=1)
+
+    monkeypatch.setattr(media.subprocess, "run", raise_timeout)
+
+    assert media.probe_duration_sec(tmp_path / "clip.mp4") == 0

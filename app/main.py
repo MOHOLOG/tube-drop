@@ -1,8 +1,9 @@
 import shutil
-from collections.abc import AsyncIterator
+import tempfile
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, BinaryIO
 from urllib.parse import quote, urlparse
 
 from fastapi import (
@@ -16,7 +17,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
@@ -53,6 +54,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         raise RuntimeError(
             "ffmpeg was not found in PATH. Install ffmpeg before starting tube-drop."
         )
+    if shutil.which("ffprobe") is None:
+        raise RuntimeError(
+            "ffprobe was not found in PATH. Install ffmpeg before starting tube-drop."
+        )
     yield
 
 
@@ -61,6 +66,25 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app = FastAPI(title="tube-drop", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
+
+
+@app.middleware("http")
+async def limit_request_size(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            length = int(content_length)
+        except ValueError:
+            length = 0
+        if length > settings.max_upload_size_bytes:
+            return JSONResponse(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                content={"detail": "Upload is too large"},
+            )
+    return await call_next(request)
 
 
 def _is_valid_youtube_url(url: str) -> bool:
@@ -95,6 +119,32 @@ def _remove_file(path: Path) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def _read_limited(upload: UploadFile, max_bytes: int) -> bytes:
+    data = upload.file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Upload is too large",
+        )
+    return data
+
+
+def _copy_limited(
+    source: BinaryIO,
+    destination: BinaryIO,
+    max_bytes: int,
+) -> None:
+    total = 0
+    while chunk := source.read(1024 * 1024):
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="Upload is too large",
+            )
+        destination.write(chunk)
 
 
 def _total_size_bytes(db: Session) -> int:
@@ -161,6 +211,77 @@ def create_track(
     track = Track(
         youtube_url=url.strip(),
         title=title,
+        file_hash=built.file_hash,
+        file_path=str(built.file_path),
+        cover_hash=built.cover_hash,
+        cover_path=str(built.cover_path),
+        file_size_bytes=built.file_size_bytes,
+        duration_sec=built.duration_sec,
+    )
+    db.add(track)
+    db.commit()
+    db.refresh(track)
+    return track
+
+
+@app.post(
+    "/api/tracks/upload",
+    status_code=status.HTTP_201_CREATED,
+    response_model=TrackResponse,
+)
+def create_track_from_video(
+    video: Annotated[UploadFile, File()],
+    db: DbSession,
+    custom_title: Annotated[str | None, Form()] = None,
+    cover: Annotated[UploadFile | None, File()] = None,
+) -> Track:
+    original_name = Path(video.filename or "").name
+    suffix = Path(original_name).suffix.lower()
+    if suffix not in media.ALLOWED_VIDEO_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported video format. Attach an MP4 file.",
+        )
+
+    cover_bytes = (
+        _read_limited(cover, settings.max_cover_size_bytes)
+        if cover is not None
+        else None
+    )
+    if cover is not None and not cover_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image format",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="tube-drop-upload-") as temp_dir:
+        video_path = Path(temp_dir) / f"source{suffix}"
+        with video_path.open("wb") as destination:
+            _copy_limited(video.file, destination, settings.max_upload_size_bytes)
+
+        source_title = (custom_title or "").strip() or Path(original_name).stem
+        try:
+            built = media.build_media_from_video(
+                video_path,
+                source_title,
+                cover=cover_bytes,
+            )
+        except media.UnsupportedImageFormatError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+            ) from exc
+        except media.NoAudioStreamError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+            ) from exc
+        except media.FfmpegError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)
+            ) from exc
+
+    track = Track(
+        youtube_url=f"{media.UPLOAD_SOURCE_PREFIX}{original_name}"[:500],
+        title=built.title,
         file_hash=built.file_hash,
         file_path=str(built.file_path),
         cover_hash=built.cover_hash,

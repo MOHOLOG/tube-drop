@@ -43,6 +43,10 @@ MEDIA_TYPES = {
     ".mp4": "video/mp4",
     ".mp3": "audio/mpeg",
 }
+ALLOWED_VIDEO_EXTENSIONS = frozenset({".mp4"})
+UPLOAD_SOURCE_PREFIX = "upload:"
+FFMPEG_TIMEOUT_SEC = 300
+FFPROBE_TIMEOUT_SEC = 30
 
 
 class MediaError(Exception):
@@ -62,6 +66,14 @@ class FfmpegError(MediaError):
 
 
 class UnsupportedFormatError(MediaError):
+    pass
+
+
+class UnsupportedVideoFormatError(MediaError):
+    pass
+
+
+class NoAudioStreamError(MediaError):
     pass
 
 
@@ -231,6 +243,35 @@ def download_audio(url: str, temp_dir: Path | str) -> DownloadedAudio:
     )
 
 
+def probe_duration_sec(path: Path | str) -> int:
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(path),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=FFPROBE_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    if result.returncode != 0:
+        return 0
+    try:
+        return max(0, int(float(result.stdout.strip())))
+    except ValueError:
+        return 0
+
+
 def assemble_mp4(
     cover_path: Path | str,
     audio_path: Path | str,
@@ -271,20 +312,21 @@ def assemble_mp4(
     return output
 
 
-def transcode_mp3(
-    audio_path: Path | str,
+def _build_mp3_command(
+    source_path: Path | str,
     output_path: Path | str,
-    cover_path: Path | str | None = None,
-) -> Path:
+    cover_path: Path | str | None,
+    audio_map: str,
+) -> list[str]:
     output = Path(output_path)
-    command = ["ffmpeg", "-y", "-i", str(audio_path)]
+    command = ["ffmpeg", "-y", "-i", str(source_path)]
 
     if cover_path is not None:
         command += [
             "-i",
             str(cover_path),
             "-map",
-            "0:a",
+            audio_map,
             "-map",
             "1:v",
             "-c:v",
@@ -297,13 +339,59 @@ def transcode_mp3(
             "comment=Cover (front)",
         ]
     else:
-        command.append("-vn")
+        command += ["-map", audio_map, "-vn"]
 
     command += ["-c:a", "libmp3lame", "-b:a", "192k", str(output)]
+    return command
 
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
+
+def transcode_mp3(
+    audio_path: Path | str,
+    output_path: Path | str,
+    cover_path: Path | str | None = None,
+) -> Path:
+    output = Path(output_path)
+    command = _build_mp3_command(audio_path, output, cover_path, "0:a")
+
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=FFMPEG_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise FfmpegError("ffmpeg timed out") from exc
     if result.returncode != 0:
         raise FfmpegError(result.stderr.strip() or "ffmpeg failed")
+
+    return output
+
+
+def extract_audio_mp3(
+    video_path: Path | str,
+    output_path: Path | str,
+    cover_path: Path | str | None = None,
+) -> Path:
+    output = Path(output_path)
+    command = _build_mp3_command(video_path, output, cover_path, "0:a:0")
+
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=FFMPEG_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise FfmpegError("ffmpeg timed out") from exc
+    if result.returncode != 0:
+        stderr = result.stderr.strip()
+        if "matches no streams" in stderr or "does not contain any stream" in stderr:
+            raise NoAudioStreamError("The uploaded video has no audio track")
+        raise FfmpegError(stderr or "ffmpeg failed")
 
     return output
 
@@ -381,6 +469,52 @@ def build_media(
     return BuiltMedia(
         title=audio.title,
         duration_sec=audio.duration_sec,
+        file_hash=saved.file_hash,
+        file_path=saved.file_path,
+        cover_hash=saved.cover_hash,
+        cover_path=saved.cover_path,
+        file_size_bytes=saved.file_size_bytes,
+    )
+
+
+def build_media_from_video(
+    video_path: Path | str,
+    title: str,
+    cover: bytes | None = None,
+    media_dir: Path | str | None = None,
+    covers_dir: Path | str | None = None,
+) -> BuiltMedia:
+    source = Path(video_path)
+    if source.suffix.lower() not in ALLOWED_VIDEO_EXTENSIONS:
+        raise UnsupportedVideoFormatError(
+            f"Unsupported video format: {source.suffix or 'unknown'}"
+        )
+
+    duration_sec = probe_duration_sec(source)
+    cover_jpeg = (
+        process_cover(cover) if cover else get_default_cover(covers_dir=covers_dir)
+    )
+
+    with tempfile.TemporaryDirectory(prefix="tube-drop-") as temp_dir:
+        temp_path = Path(temp_dir)
+        temp_cover = temp_path / "cover.jpg"
+        temp_cover.write_bytes(prepare_mp3_cover(cover_jpeg))
+
+        output = extract_audio_mp3(
+            source,
+            temp_path / "output.mp3",
+            cover_path=temp_cover,
+        )
+        saved = save_media(
+            output,
+            cover_jpeg,
+            media_dir=media_dir,
+            covers_dir=covers_dir,
+        )
+
+    return BuiltMedia(
+        title=clean_title(title),
+        duration_sec=duration_sec,
         file_hash=saved.file_hash,
         file_path=saved.file_path,
         cover_hash=saved.cover_hash,

@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
     host_ip: str | None = None
+    max_upload_size_bytes: int = 500 * 1024 * 1024
+    max_cover_size_bytes: int = 20 * 1024 * 1024
 
     @computed_field
     @property

@@ -51,30 +51,35 @@
                     Create MP4/MP3
                 </h2>
                 <p class="mt-1 text-sm text-secondary">
-                    Paste a YouTube link, add an optional cover, and build a compact
-                    video.
+                    Paste a YouTube link or attach an MP4 video to extract its audio,
+                    add an optional cover, and build a compact file.
                 </p>
             </div>
 
             <form id="create-form" action="/api/tracks" method="post" enctype="multipart/form-data" class="space-y-5">
-                <div class="grid gap-4 sm:grid-cols-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-sm font-medium text-secondary">Source</span>
+                    <div class="inline-flex rounded-xl border border-line bg-base/40 p-1" role="tablist"
+                        aria-label="Source">
+                        <button type="button" id="mode-youtube" role="tab" aria-selected="true"
+                            class="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white transition">
+                            YouTube
+                        </button>
+                        <button type="button" id="mode-upload" role="tab" aria-selected="false"
+                            class="rounded-lg px-3 py-1.5 text-xs font-semibold text-secondary transition hover:text-primary">
+                            Video file
+                        </button>
+                    </div>
+                </div>
+
+                <div id="youtube-mode-fields" class="grid gap-4 sm:grid-cols-2">
                     <div class="space-y-1.5">
                         <label for="youtube-url" class="block text-sm font-medium text-secondary">
                             YouTube URL
                         </label>
-                        <input id="youtube-url" name="url" type="url" required
+                        <input id="youtube-url" name="url" type="url"
                             placeholder="https://www.youtube.com/watch?v=..."
                             class="w-full rounded-xl border border-line bg-base px-3.5 py-2.5 text-sm text-primary placeholder:text-secondary/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
-                    </div>
-
-                    <div class="space-y-1.5">
-                        <label for="custom-title" class="block text-sm font-medium text-secondary">
-                            Custom title
-                            <span class="font-normal text-secondary/60">(optional)</span>
-                        </label>
-                        <input id="custom-title" name="custom_title" type="text" maxlength="255" dir="ltr"
-                            autocomplete="off" placeholder="Leave empty to use the video title"
-                            class="w-full rounded-xl border border-line bg-base px-3.5 py-2.5 text-left text-sm text-primary placeholder:text-secondary/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
                     </div>
 
                     <div class="space-y-1.5">
@@ -87,6 +92,37 @@
                             <option value="mp3">MP3 (audio)</option>
                         </select>
                     </div>
+                </div>
+
+                <div id="upload-mode-fields" class="hidden space-y-1.5">
+                    <span class="block text-sm font-medium text-secondary">
+                        Video file
+                        <span class="font-normal text-secondary/60">(MP4, audio will be extracted to MP3)</span>
+                    </span>
+                    <div id="video-dropzone" role="button" tabindex="0"
+                        class="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-line bg-base/40 px-4 py-6 text-center transition hover:border-accent hover:bg-accent/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                        <input id="video-input" name="video" type="file" accept=".mp4,video/mp4" class="sr-only" />
+                        <div id="video-placeholder" class="flex flex-col items-center gap-2">
+                            <svg class="h-6 w-6 text-secondary" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+                                <path d="M3 9h18M3 15h18M8 5v14M16 5v14"></path>
+                            </svg>
+                            <p class="text-sm">Drag &amp; drop or click to choose</p>
+                            <p class="text-xs text-secondary">MP4 video</p>
+                        </div>
+                        <p id="video-selected" class="hidden max-w-full break-all text-sm text-primary"></p>
+                    </div>
+                </div>
+
+                <div class="space-y-1.5">
+                    <label for="custom-title" class="block text-sm font-medium text-secondary">
+                        Custom title
+                        <span class="font-normal text-secondary/60">(optional)</span>
+                    </label>
+                    <input id="custom-title" name="custom_title" type="text" maxlength="255" dir="ltr"
+                        autocomplete="off" placeholder="Leave empty to use the video title"
+                        class="w-full rounded-xl border border-line bg-base px-3.5 py-2.5 text-left text-sm text-primary placeholder:text-secondary/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
                 </div>
 
                 <div class="space-y-3">
@@ -161,7 +197,7 @@
                 </div>
                 <p class="text-sm font-medium">No tracks yet</p>
                 <p class="text-xs text-secondary">
-                    Create your first MP4 above and it will show up here.
+                    Create your first file above and it will show up here.
                 </p>
             </div>
         </section>
